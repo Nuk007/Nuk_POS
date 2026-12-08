@@ -38,15 +38,17 @@ function carregarModulo(modulo, { deHistorico = false } = {}) {
   el.innerHTML = '<div class="loading-spinner">A carregar...</div>';
   document.getElementById('main-content').replaceChildren(el);
 
+  // devolve uma promessa que se cumpre quando o módulo acaba de desenhar (quem precisa espera; os outros ignoram)
   const fn = window['modulo_' + modulo];
   if (fn) {
-    Promise.resolve().then(() => fn(el)).catch(err => {
+    return Promise.resolve().then(() => fn(el)).catch(err => {
       if (!moduloEmVigor(geracao)) return; // já se mudou de módulo: o erro antigo não interessa
       el.innerHTML = `<div class="erro-msg" style="margin:2rem">Erro ao carregar módulo: ${esc(err.message)}</div>`;
     });
   } else {
     el.innerHTML = `<div style="padding:2rem;color:var(--c-muted)">Módulo "${modulo}" em construção.</div>`;
   }
+  return Promise.resolve();
 }
 
 async function actualizarBadgePedidos() {

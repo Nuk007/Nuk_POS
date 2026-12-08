@@ -11,7 +11,9 @@ async function modulo_recebimentos(el) {
     const contas = {};
     lista.forEach(p => { const k = p.mesa_numero ? 'M' + p.mesa_numero : p.quarto_numero ? 'Q' + p.quarto_numero : 'P' + p.id; (contas[k] = contas[k] || { titulo: p.mesa_numero ? `Mesa ${p.mesa_numero}` : p.quarto_numero ? `Quarto ${p.quarto_numero}` : ({ BALCAO: 'Balcão', TAKEAWAY: 'Take Away', REMOTA: 'Remota', LAZER: 'Lazer', LOJA: 'Loja' }[p.origem] || 'Pedido') + (p.cliente_nome ? ` · ${p.cliente_nome}` : ''), pedidos: [] }).pedidos.push(p); });
     window._contas = Object.values(contas);
+    const porFechar = htmlPorFechar();
     el.innerHTML = `<div class="toolbar"><span class="secao-titulo">🧾 Receber mesas</span><span class="muted">Pedidos já fechados, à espera de pagamento</span></div>
+      ${porFechar}
       ${window._contas.length ? window._contas.map((c, i) => {
         const total = c.pedidos.reduce((a, p) => a + parseFloat(p.total), 0);
         return `<div class="card mb-2" style="max-width:640px"><div class="toolbar" style="margin-bottom:.4rem"><b>${esc(c.titulo)}</b><b class="texto-primario">${formatarMoeda(total)}</b></div>
@@ -25,8 +27,49 @@ async function modulo_recebimentos(el) {
             <button class="btn-primario" style="flex:2" data-on-click="modalReceber(${i})">Receber ${c.pedidos.length > 1 ? 'tudo · ' : ''}${formatarMoeda(total)}</button>
           </div>
           ${euChefiaCaixa() ? `<button class="btn-perigo btn-bloco" style="margin-top:.45rem;font-size:.8rem;padding:.35rem" data-on-click="pedirPerdaConta(${i})">Cliente saiu sem pagar…</button>` : ''}</div>`;
-      }).join('') : '<div class="card muted">Nada por receber.</div>'}`;
+      }).join('') : `<div class="card muted">${porFechar ? 'Nenhuma conta fechada por receber. Feche acima as que ainda estão abertas.' : 'Nada por receber.'}</div>`}`;
   } catch (e) { el.innerHTML = `<div class="erro-msg">Erro: ${esc(e.message)}</div>`; }
+}
+/**
+ * «Ainda por fechar» (27/11/2026): contas que impedem o fecho do caixa mas ainda não estão FECHADAS (na cozinha,
+ * prontas ou remotas por validar). Antes não apareciam aqui e o «Fechar caixa» mandava para este ecrã vazio, em ciclo.
+ * Vêm das `pendencias` do GET /caixa (já lido por caixaAberto), agrupadas por mesa/quarto como as contas a receber.
+ */
+function htmlPorFechar() {
+  const lista = (((window._caixaEstado || {}).pendencias || {}).contas || []).filter(c => c.status !== 'FECHADO');
+  const grupos = {};
+  lista.forEach(c => {
+    const k = c.mesa_numero ? 'M' + c.mesa_numero : c.quarto_numero ? 'Q' + c.quarto_numero : 'P' + c.id;
+    (grupos[k] = grupos[k] || { titulo: c.mesa_numero ? `Mesa ${c.mesa_numero}` : c.quarto_numero ? `Quarto ${c.quarto_numero}` : (c.por_validar ? 'Pedido remoto' : 'Balcão') + (c.cliente_nome ? ` · ${c.cliente_nome}` : ''), contas: [] }).contas.push(c);
+  });
+  window._porFechar = Object.values(grupos);
+  if (!window._porFechar.length) return '';
+  return `<div class="card mb-2" style="max-width:640px;border-left:3px solid var(--c-warning)"><div class="card-titulo">⏳ AINDA POR FECHAR</div>
+    <p class="texto-pequeno muted" style="margin:.2rem 0 .5rem">Estas contas ainda não foram fechadas na sala e impedem o fecho do caixa. Feche-as aqui para as receber.</p>
+    ${window._porFechar.map((g, i) => {
+      const total = g.contas.reduce((a, c) => a + parseFloat(c.total), 0);
+      const fechaveis = g.contas.filter(c => !c.por_validar);
+      return `<div style="border-top:1px dashed var(--c-border);padding:.45rem 0"><div class="toolbar" style="margin:0"><b>${esc(g.titulo)}</b><b>${formatarMoeda(total)}</b></div>
+        ${g.contas.map(c => `<div class="texto-pequeno">${c.por_validar ? 'remoto por validar' : esc(ESTADO_PEDIDO_CX[c.status] || c.status)} · ${formatarMoeda(c.total)}</div>`).join('')}
+        <div style="display:flex;gap:.5rem;margin-top:.4rem;flex-wrap:wrap">
+          ${fechaveis.length ? `<button class="btn-primario" style="flex:2" data-on-click="fecharEReceber(${i})">Fechar e receber</button>` : ''}
+          ${fechaveis.length < g.contas.length ? `<button class="btn-secundario" style="flex:1" data-on-click="carregarModulo('remota')">Validar ou recusar</button>` : ''}
+        </div></div>`;
+    }).join('')}</div>`;
+}
+/** Fecha as contas do grupo (menos as remotas por validar) e abre logo o recebimento da mesa/quarto. */
+async function fecharEReceber(i) {
+  const g = (window._porFechar || [])[i]; if (!g) return;
+  const ids = g.contas.filter(c => !c.por_validar).map(c => c.id);
+  let falhou = null;
+  for (const id of ids) {
+    try { await api('PATCH', `/pedidos/${id}/status`, { status: 'FECHADO' }); } catch (e) { falhou = e; break; }
+  }
+  if (falhou) toast(falhou.message, 'erro', 7000);
+  await carregarModulo('recebimentos');
+  if (typeof NUK !== 'undefined' && NUK.moduloActual !== 'recebimentos') return; // entretanto mudou de ecrã
+  const k = (window._contas || []).findIndex(c => c.pedidos.some(p => ids.includes(p.id)));
+  if (!falhou && k >= 0) modalReceber(k);
 }
 function modalReceber(i, j) {
   const c = window._contas[i]; if (!c) return;

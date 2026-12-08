@@ -66,6 +66,66 @@ describe('Caixa do dia (frontend)', () => {
     expect(ctx._modal).not.toContain('fecharCaixa()');
   });
 
+  test('fecho com contas por pagar: cada conta tem a sua acção (fechar, receber, validar) e não há ciclo', async () => {
+    const pendencias = { n: 3, total: 5400, contas: [
+      { id: 'p1', origem: 'MESA', status: 'FECHADO', total: 1200, mesa_numero: 'M04' },
+      { id: 'p2', origem: 'REMOTA', status: 'ABERTO', total: 3000, por_validar: true },
+      { id: 'p3', origem: 'MESA', status: 'ABERTO', total: 1200, mesa_numero: 'M01' }] };
+    const ctx = carregar({ '/caixa': { aberta: true, sessao, resumo, movimentos: [], pendencias } });
+    await ctx.modulo_caixa({ innerHTML: '' });
+    ctx.modalFecharCaixa();
+    expect(ctx._modal).toContain("fecharContaPendente('p3')");
+    expect(ctx._modal).toContain('>Receber<');
+    expect(ctx._modal).toContain("carregarModulo('remota')");
+    expect(ctx._modal).not.toContain('Saiu sem pagar'); // operador não vê
+    expect(ctx._modal).not.toContain("fecharContaPendente('p1')");
+    expect(ctx._modal).not.toContain("fecharContaPendente('p2')"); // por validar nunca se fecha às cegas
+    await ctx.fecharContaPendente('p3');
+    expect(ctx._chamadas).toContainEqual(['PATCH', '/pedidos/p3/status', { status: 'FECHADO' }]);
+    expect(ctx._chamadas.filter(c => c[1] === '/caixa').length).toBe(2); // volta a ler o estado e mostra o que falta
+    ctx.NUK = { utilizador: { nivel_acesso: 'GERENTE' } };
+    ctx.modalFecharCaixa();
+    expect(ctx._modal).toContain("pedirPerdaPendencia('p3')");
+    expect(ctx._modal).toContain('Saiu sem pagar…');
+  });
+
+  test('Receber mesas: mostra as contas ainda por fechar e «Fechar e receber» fecha e abre o recebimento', async () => {
+    const pendencias = { n: 3, total: 4200, contas: [
+      { id: 'p1', origem: 'MESA', status: 'ABERTO', total: 700, mesa_numero: 'M01' },
+      { id: 'p2', origem: 'MESA', status: 'PRONTO', total: 500, mesa_numero: 'M01' },
+      { id: 'p9', origem: 'REMOTA', status: 'ABERTO', total: 3000, por_validar: true }] };
+    const dados = { '/caixa': { aberta: true, sessao, resumo, movimentos: [], pendencias }, '/caixa/por-receber': [] };
+    const ctx = carregar(dados);
+    const el = { innerHTML: '' };
+    await ctx.modulo_recebimentos(el);
+    expect(el.innerHTML).toContain('AINDA POR FECHAR');
+    expect(el.innerHTML).toContain('Mesa M01');
+    expect(el.innerHTML).toContain('na cozinha');
+    expect(el.innerHTML).toContain('fecharEReceber(0)');
+    expect(el.innerHTML).toContain("carregarModulo('remota')"); // remoto: validar, não fechar
+    expect(el.innerHTML).not.toContain('Nada por receber');
+    // depois de fechar, as contas passam a «por receber» e abre-se logo o recebimento da mesa
+    ctx.carregarModulo = async () => {
+      dados['/caixa'] = { aberta: true, sessao, resumo, movimentos: [], pendencias: { n: 1, total: 3000, contas: [pendencias.contas[2]] } };
+      dados['/caixa/por-receber'] = [{ id: 'p1', mesa_numero: 'M01', total: 700, itens: [] }, { id: 'p2', mesa_numero: 'M01', total: 500, itens: [] }];
+      await ctx.modulo_recebimentos(el);
+    };
+    await ctx.fecharEReceber(0);
+    expect(ctx._chamadas).toContainEqual(['PATCH', '/pedidos/p1/status', { status: 'FECHADO' }]);
+    expect(ctx._chamadas).toContainEqual(['PATCH', '/pedidos/p2/status', { status: 'FECHADO' }]);
+    expect(ctx._chamadas.some(c => c[1] === '/pedidos/p9/status')).toBe(false);
+    expect(ctx._modal).toContain('1200 Kz'); // modal de Receber com o total da mesa
+    expect(ctx._modal).toContain('confirmarReceber()');
+  });
+
+  test('Receber mesas sem nada pendente: continua a dizer «Nada por receber»', async () => {
+    const ctx = carregar({ '/caixa': { aberta: true, pendencias: { n: 0, total: 0, contas: [] } }, '/caixa/por-receber': [] });
+    const el = { innerHTML: '' };
+    await ctx.modulo_recebimentos(el);
+    expect(el.innerHTML).toContain('Nada por receber');
+    expect(el.innerHTML).not.toContain('AINDA POR FECHAR');
+  });
+
   test('contagem que não bate certo: pede justificação e só envia com ela', async () => {
     const ctx = carregar({ '/caixa': { aberta: true, sessao, resumo, movimentos: [], pendencias: { n: 0, total: 0, contas: [] } } });
     await ctx.modulo_caixa({ innerHTML: '' });

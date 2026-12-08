@@ -38,7 +38,7 @@ test('fecho do caixa: contas por pagar bloqueiam; diferença exige justificaçã
   // a chefia regista a conta deste teste como não paga (cliente saiu sem pagar), com motivo
   const n = await page.evaluate(() => window._pendenciasFecho.contas.length);
   const idx = await page.evaluate(id => window._pendenciasFecho.contas.findIndex(c => c.id === id), pedidoId);
-  await page.locator('#modal-box button:has-text("Não paga")').nth(idx).click();
+  await page.locator('#modal-box button:has-text("Saiu sem pagar")').nth(idx).click();
   await expect(page.locator('#modal-box')).toContainText('Cliente saiu sem pagar');
   await page.click('#modal-box button:has-text("Sim, confirmar")');
   await expect(page.locator('.toast', { hasText: 'Escreva o motivo' })).toBeVisible();
@@ -82,5 +82,58 @@ test('fecho do caixa: contas por pagar bloqueiam; diferença exige justificaçã
   await page.evaluate(async () => {
     await fetch('/api/caixa/abrir', { method: 'POST', headers: { Authorization: `Bearer ${NUK.token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ fundo_inicial: 0 }) });
   });
+  expect(erros).toEqual([]);
+});
+
+test('conta de mesa ainda na cozinha: «Fechar e receber» em Receber mesas desbloqueia o fecho (sem ciclo)', async ({ page }) => {
+  await page.setViewportSize({ width: 400, height: 860 });
+  const erros = [];
+  page.on('pageerror', e => erros.push(e.message));
+  page.on('console', m => { if (m.type() === 'error' && !/favicon|Failed to load resource/i.test(m.text())) erros.push(m.text()); });
+  page.on('response', r => { if (r.url().startsWith('http://127.0.0.1') && r.status() >= 500) erros.push(`HTTP ${r.status()}: ${r.url()}`); });
+  await page.goto('/');
+  await page.fill('#login-email', 'dono@e2e.ao');
+  await page.fill('#login-senha', '246810');
+  await page.click('#btn-entrar');
+  await expect(page.locator('#app')).toBeVisible();
+
+  // caixa aberto, nenhuma outra conta pendente, e um pedido de mesa que fica «na cozinha»
+  const mesa = await page.evaluate(async () => {
+    const h = { Authorization: `Bearer ${NUK.token}`, 'Content-Type': 'application/json' };
+    const e = await (await fetch('/api/caixa', { headers: h })).json();
+    if (!e.aberta) await fetch('/api/caixa/abrir', { method: 'POST', headers: h, body: JSON.stringify({ fundo_inicial: 0 }) });
+    const pend = (await (await fetch('/api/caixa', { headers: h })).json()).pendencias.contas;
+    for (const c of pend.filter(c => c.status !== 'FECHADO')) await fetch(`/api/pedidos/${c.id}/status`, { method: 'PATCH', headers: h, body: JSON.stringify({ status: c.por_validar ? 'CANCELADO' : 'FECHADO' }) });
+    const f = (await (await fetch('/api/caixa', { headers: h })).json()).pendencias.contas.map(c => c.id);
+    if (f.length) await fetch('/api/caixa/receber', { method: 'POST', headers: h, body: JSON.stringify({ pedido_ids: f, metodo: 'TPA' }) });
+    const mesas = await (await fetch('/api/mesas', { headers: h })).json();
+    const m = (mesas.data || mesas).find(x => x.status === 'LIVRE');
+    const prods = await (await fetch('/api/produtos?limit=50', { headers: h })).json();
+    const prod = (prods.data || prods).find(p => Number(p.preco) > 0);
+    await fetch('/api/pedidos', { method: 'POST', headers: h, body: JSON.stringify({ origem: 'MESA', mesa_id: m.id, itens: [{ produto_id: prod.id, quantidade: 1 }] }) });
+    return m.numero;
+  });
+
+  // o fecho mostra a conta com «Fechar conta» e o atalho para Receber mesas, que agora a mostra
+  await page.evaluate(() => carregarModulo('caixa'));
+  await page.click('button:has-text("Fechar caixa")');
+  await expect(page.locator('#modal-box')).toContainText(`Mesa ${mesa}`);
+  await expect(page.locator('#modal-box button:has-text("Fechar conta")')).toBeVisible();
+  await page.click('#modal-box button:has-text("Ir para Receber mesas")');
+  await expect(page.locator('#topbar-titulo')).toHaveText(/Receber/);
+  await expect(page.getByText('AINDA POR FECHAR')).toBeVisible();
+  if (process.env.E2E_CAPTURAS) await page.screenshot({ path: `${process.env.E2E_CAPTURAS}/fecho-4-por-fechar.png` });
+
+  // «Fechar e receber» → abre o recebimento da mesa; recebe por TPA
+  await page.click('button:has-text("Fechar e receber")');
+  await expect(page.locator('#modal-box')).toContainText(`Receber · Mesa ${mesa}`);
+  await page.selectOption('#rc-metodo', 'TPA');
+  await page.click('#modal-box button:has-text("Confirmar recebimento")');
+  await expect(page.getByText('Nada por receber.')).toBeVisible();
+
+  // e o caixa já fecha
+  await page.evaluate(() => carregarModulo('caixa'));
+  await page.click('button:has-text("Fechar caixa")');
+  await expect(page.locator('#cx-contado')).toBeVisible();
   expect(erros).toEqual([]);
 });

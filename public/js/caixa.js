@@ -76,10 +76,35 @@ function htmlContasPorPagar(p) {
   const ref = c => c.mesa_numero ? `Mesa ${esc(c.mesa_numero)}` : c.quarto_numero ? `Quarto ${esc(c.quarto_numero)}` : esc(c.cliente_nome || (c.origem === 'REMOTA' ? 'Pedido remoto' : 'Balcão'));
   return `<div class="erro-msg" style="margin-bottom:.6rem"><b>Não pode fechar o caixa:</b> ${p.n === 1 ? 'existe 1 conta' : `existem ${p.n} contas`} por pagar (${formatarMoeda(p.total)}). ${p.n === 1 ? 'Receba-a ou termine-a' : 'Receba-as ou termine-as'} primeiro.</div>
     <div class="tabela-wrapper" style="max-height:40vh;overflow:auto;margin-bottom:.8rem"><table>
-      <thead><tr><th>Conta</th><th>Situação</th><th style="text-align:right">Valor</th></tr></thead>
-      <tbody>${p.contas.map(c => `<tr><td>${ref(c)}</td><td class="texto-pequeno">${c.por_validar ? 'remoto por validar' : esc(ESTADO_PEDIDO_CX[c.status] || c.status)}</td><td style="text-align:right">${formatarMoeda(c.total)}</td>${euChefiaCaixa() && !c.por_validar ? `<td><button class="btn-perigo" style="padding:.2rem .5rem;font-size:.72rem" data-on-click="pedirPerdaPendencia('${esc(c.id)}')">Não paga…</button></td>` : ''}</tr>`).join('')}</tbody></table></div>
+      <thead><tr><th>Conta</th><th>Situação</th><th style="text-align:right">Valor</th><th></th></tr></thead>
+      <tbody>${p.contas.map(c => `<tr><td>${ref(c)}</td><td class="texto-pequeno">${c.por_validar ? 'remoto por validar' : esc(ESTADO_PEDIDO_CX[c.status] || c.status)}</td><td style="text-align:right;white-space:nowrap">${formatarMoeda(c.total)}</td><td>${accoesPendencia(c)}</td></tr>`).join('')}</tbody></table></div>
     <div style="display:flex;gap:.5rem"><button class="btn-primario" style="flex:1" data-on-click="fecharModal();carregarModulo('recebimentos')">Ir para Receber mesas</button>
     <button class="btn-secundario" style="flex:1" data-on-click="fecharModal()">Voltar</button></div>`;
+}
+/**
+ * O que se pode fazer a cada conta que impede o fecho (27/11/2026: antes só havia «Ir para Receber mesas», que não
+ * mostra as contas ainda na cozinha, e o operador ficava num ciclo). Por validar → Remota; por fechar → fechar aqui;
+ * fechada → receber. A chefia pode ainda registar «cliente saiu sem pagar». Cancelar não: a regra dos 5 minutos mantém-se.
+ */
+function accoesPendencia(c) {
+  const b = (cls, fn, txt) => `<button class="${cls}" style="padding:.25rem .55rem;font-size:.75rem;white-space:nowrap" data-on-click="${fn}">${txt}</button>`;
+  const acoes = [];
+  if (c.por_validar) acoes.push(b('btn-secundario', "fecharModal();carregarModulo('remota')", 'Validar ou recusar'));
+  else if (c.status === 'FECHADO') acoes.push(b('btn-primario', "fecharModal();carregarModulo('recebimentos')", 'Receber'));
+  else acoes.push(b('btn-primario', `fecharContaPendente('${esc(c.id)}')`, 'Fechar conta'));
+  if (euChefiaCaixa() && !c.por_validar) acoes.push(b('btn-perigo', `pedirPerdaPendencia('${esc(c.id)}')`, 'Saiu sem pagar…'));
+  return `<div style="display:flex;flex-wrap:wrap;gap:.3rem;justify-content:flex-end">${acoes.join('')}</div>`;
+}
+/** Fecha na hora uma conta que ainda estava na cozinha/pronta e volta a mostrar o que falta para fechar o caixa. */
+async function fecharContaPendente(id) {
+  try {
+    await api('PATCH', `/pedidos/${id}/status`, { status: 'FECHADO' });
+    toast('Conta fechada: já pode ser recebida', 'sucesso');
+  } catch (e) { toast(e.message, 'erro', 7000); }
+  try {
+    window._caixaEstado = await api('GET', '/caixa');
+    modalFecharCaixa();
+  } catch (e) { toast(e.message, 'erro'); }
 }
 function modalFecharCaixa() {
   const e = window._caixaEstado || {};
